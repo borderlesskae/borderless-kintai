@@ -181,7 +181,6 @@ tr:last-child td{border-bottom:0}
 @media (min-width:600px){.sheet{align-items:center}.sheet-body{border-radius:18px}}
 .cam{position:relative;background:#0B0F0E;border-radius:12px;overflow:hidden;aspect-ratio:3/4;max-height:52vh;width:100%;display:flex;align-items:center;justify-content:center}
 .cam video,.cam img{width:100%;height:100%;object-fit:cover}
-.cam video.mirror{transform:scaleX(-1)}
 .cam .msg{color:#C9D3D0;font-size:13px;padding:16px;text-align:center;position:absolute}
 .loc{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:var(--sunk);font-size:13.5px}
 .loc.ok{background:var(--ok-soft)}.loc.warn{background:var(--warn-soft)}.loc.bad{background:var(--bad-soft)}
@@ -1046,13 +1045,13 @@ function renderPunchSheet() {
   sheetBody.innerHTML = `
     <div class="row"><h2 class="grow">${label}の打刻</h2><button class="btn sm" data-close>やめる</button></div>
     <div class="cam" id="cam">${P.photo ? `<img src="${P.photo}" alt="撮影した写真">`
-      : `<video id="video" class="mirror" playsinline autoplay muted></video><div class="msg" id="camMsg">カメラを起動しています…</div>`}</div>
+      : `<video id="video" playsinline autoplay muted></video><div class="msg" id="camMsg">カメラを起動しています…</div>`}</div>
     ${loc}
     <div class="err" id="perr"></div>
     ${P.photo
       ? `<div class="punch-btns"><button class="pbtn" data-retake><b style="font-size:16px">撮り直す</b></button>
          <button class="pbtn main" data-send ${P.busy || (!L && !P.locErr) ? 'disabled' : ''}><b style="font-size:16px">${label}を記録</b><span>${!L && !P.locErr ? '位置の確認待ち' : new Date(Date.now() + JST).toISOString().slice(11, 16) + ' で記録'}</span></button></div>`
-      : `<button class="pbtn main" data-shoot><b style="font-size:16px">撮影する</b><span>顔と店内が写るように</span></button>
+      : `<button class="pbtn main" data-shoot><b style="font-size:16px">撮影する</b><span>店内が写るように</span></button>
          <label class="small muted" style="text-align:center">カメラが動かないときは <input type="file" accept="image/*" capture="user" id="fileCap" style="max-width:190px"></label>`}
   `;
   if (!P.photo && P.stream) attachStream();
@@ -1061,7 +1060,7 @@ async function startCamera() {
   stopCamera();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return camMsg('このブラウザではカメラを直接使えません。下の「ファイルを選択」から撮影してください。');
   try {
-    P.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 1280 } }, audio: false });
+    P.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 960 }, height: { ideal: 1280 } }, audio: false });
     attachStream();
   } catch (e) { camMsg('カメラを使えませんでした。ブラウザの設定でカメラを許可するか、下の「ファイルを選択」から撮影してください。'); }
 }
@@ -1095,7 +1094,7 @@ function makePhoto(src, sw, sh, mirror) {
 function shoot() {
   const v = document.getElementById('video');
   if (!v || !v.videoWidth) return (document.getElementById('perr').textContent = 'カメラの準備ができていません。少し待つか「ファイルを選択」を使ってください。');
-  P.photo = makePhoto(v, v.videoWidth, v.videoHeight, true);
+  P.photo = makePhoto(v, v.videoWidth, v.videoHeight, false);
   renderPunchSheet();
 }
 function fromFile(file) {
