@@ -258,6 +258,8 @@ const streakStrict = (days, k) => { let n = 0;
   return n; };
 // 打刻画面用：今日がまだ未勤務なら前日までの連続日数
 const streakUntil = (days, k) => { const d = days[k]; return d && d.work > 0 ? streakStrict(days, k) : streakStrict(days, addDays(k, -1)); };
+// 週（日曜〜土曜）に1日も休みがない＝毎週1日の休日を与えていない状態（就業規則 第36条）。実際に打刻した日だけを勤務日とみなす
+const weekNoRest = (days, ws) => range(ws, addDays(ws, 6)).every(k => days[k] && days[k].work > 0);
 const weekStartOf = k => addDays(k, -((dowOf(k) - CONFIG.WEEK_START + 7) % 7));
 const monthKeys = m => { const [y, mo] = m.split('-').map(Number); const n = new Date(Date.UTC(y, mo, 0)).getUTCDate();
   return Array.from({ length: n }, (_, i) => `${m}-${String(i + 1).padStart(2, '0')}`); };
@@ -344,6 +346,7 @@ function summarize(days, keys, monthly = false, leaveMin = {}) {
     if (d.flags.has('位置情報なし')) s.noloc++;
   }
   s.total = s.work + s.credit; // 実働＋有給（勤務扱い）
+  s.noRestWeeks = monthly ? keys.filter(k => dowOf(k) === 6 && weekNoRest(days, addDays(k, -6))).map(k => addDays(k, -6)) : [];
   if (monthly) { // 月末の清算：所定の総枠超過＝時間外（法定の総枠超過分は1.25倍以上）
     s.target = monthPlan(keys); s.cap = monthLegalCap(keys);
     const base = Math.min(s.target, s.cap);
@@ -538,6 +541,7 @@ const Mock = (() => {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('取得日を選んでください');
         const days = LEAVE_KINDS[q.kind]; if (!days) throw new Error('区分を選んでください');
         if (isOff(date)) throw new Error('土日祝はもともと休日なので申請できません');
+        if (date < today().slice(0, 7) + '-01') throw new Error('取得日の属する月の末日を過ぎているため、申請できません。kaeに相談してください');
         if (!me.hire) throw new Error('入社日が未登録のため残日数を計算できません。kaeに登録を頼んでください');
         const mine = db.leaves.filter(l => l.staffId === me.id);
         if (mine.some(l => l.date === date && (l.status === '申請中' || l.status === '承認'))) throw new Error('その日はすでに申請しています');
@@ -766,6 +770,13 @@ function viewPunch() {
   const streak = days ? streakUntil(days, t) : 0;
   const streakBanner = streak >= 7 ? `<div class="alert bad">${streak}日連続で勤務しています。週に1日は休みが必要です。休みを調整してください。</div>`
     : streak >= CONFIG.STREAK_WARN ? `<div class="alert warn">${streak}日連続で勤務しています。次の日も出勤すると7日連続になります。</div>` : '';
+  // 今週（日〜土）に休みがまだない場合の注意。残りが1日以内になったら出す
+  let restBanner = '';
+  if (days) { const ws = weekStartOf(t), idx = dowOf(t) - CONFIG.WEEK_START, left = 6 - ((idx + 7) % 7);
+    const pastRest = range(ws, addDays(t, -1)).filter(k => !(days[k] && days[k].work > 0)).length;
+    const todayWorked = !!(days[t] && days[t].work > 0) || st.working;
+    if (pastRest === 0 && left === 0 && todayWorked) restBanner = '<div class="alert bad">今週（日〜土）は1日も休みがありませんでした。週に1日は休みが必要です。来週は必ず休みを入れてください。</div>';
+    else if (pastRest === 0 && left <= 1) restBanner = `<div class="alert warn">今週（日〜土）はまだ休みがありません。週に1日は休みが必要です。残り${left + (todayWorked ? 0 : 1)}日のうちに休みを取ってください。</div>`; }
   const stateText = st.working ? `勤務中（${hm(st.since)} 出勤）` : st.doneToday ? `退勤済み（${hm(st.last)}）` : '未出勤';
   return `
   <section class="panel">
@@ -783,6 +794,7 @@ function viewPunch() {
     </div>
   </section>
   ${streakBanner}
+  ${restBanner}
   ${wk ? `<div class="meters">
     ${meter('今週', wk.work, CONFIG.WEEKLY_LIMIT, 0, { ref: true })}
     ${meter(`${+t.slice(5, 7)}月`, mo.total, mo.target, mo.ot, monthOpt(mo))}
@@ -863,6 +875,7 @@ function statsGrid(s, target) {
     <div class="stat"><span class="label">深夜（22–5時）</span><span class="v">${fm(s.night)}</span></div>
     <div class="stat"><span class="label">休憩控除</span><span class="v">${fm(s.brk)}</span></div>
     ${s.cap ? `<div class="stat"><span class="label">最長の連続勤務</span><span class="v ${s.maxStreak >= 7 ? 'bad' : s.maxStreak >= CONFIG.STREAK_WARN ? 'warn' : ''}">${s.maxStreak}<small class="small muted">日</small></span></div>` : ''}
+    ${s.cap ? `<div class="stat"><span class="label">休みのない週（日〜土）</span><span class="v ${s.noRestWeeks.length ? 'bad' : ''}">${s.noRestWeeks.length}<small class="small muted">週</small></span></div>` : ''}
     <div class="stat"><span class="label">打刻漏れ</span><span class="v ${flagCls(s.missing)}">${s.missing}<small class="small muted">日</small></span></div>
     <div class="stat"><span class="label">区域外・位置なし</span><span class="v ${flagCls(s.outside + s.noloc)}">${s.outside + s.noloc}<small class="small muted">日</small></span></div>
   </div>`;
@@ -912,7 +925,8 @@ function viewHours() {
   if (days) {
     if (S.view === 'week') {
       const keys = range(S.week, addDays(S.week, 6)); const s = summarize(days, keys);
-      body = `<section class="panel">${meter('この週', s.work, CONFIG.WEEKLY_LIMIT, 0, { ref: true })}${weekBars(days, S.week)}</section>
+      const noRest = weekNoRest(days, S.week) ? '<div class="alert bad" style="margin-bottom:10px">この週は1日も休みがありません。週に1日は休みが必要です。</div>' : '';
+      body = `<section class="panel">${noRest}${meter('この週', s.work, CONFIG.WEEKLY_LIMIT, 0, { ref: true })}${weekBars(days, S.week)}</section>
         <section class="panel"><h2>集計</h2>${statsGrid(s)}</section>
         <section class="panel"><h2>日別明細</h2>${dayList(days, keys, { detail: true })}</section>`;
     } else {
@@ -957,11 +971,12 @@ function viewLeave() {
   <section class="panel">
     <h2>有給を申請する</h2>
     <form id="leaveForm" class="row" style="align-items:flex-end">
-      <div class="field"><label class="label" for="lvDate">取得日</label><input id="lvDate" type="date" min="${today()}" required></div>
+      <div class="field"><label class="label" for="lvDate">取得日</label><input id="lvDate" type="date" min="${today().slice(0, 7)}-01" required></div>
       <div class="field"><label class="label" for="lvKind">区分</label><select id="lvKind">${Object.keys(LEAVE_KINDS).map(k => `<option>${k}</option>`).join('')}</select></div>
       <div class="field grow"><label class="label" for="lvReason">理由（任意）</label><input id="lvReason" placeholder="私用 など"></div>
       <button class="btn primary" type="submit">申請する</button>
     </form>
+    <div class="small muted">事前の申請が原則です。事前に出せなかったときは、取得日の属する月の末日までなら、あとから申請できます（会社の承認が必要）。</div>
     <div class="err" id="lverr"></div>
   </section>`}
   <section class="panel"><h2>申請の履歴</h2>
@@ -983,8 +998,8 @@ function viewAdmin() {
   const keys = monthKeys(m);
   const per = staffSummaries(D, keys);
   const sel = S.adm.sel && per.find(x => x.staff.id === S.adm.sel);
-  const cautions = per.filter(x => x.s.level || x.s.maxStreak >= CONFIG.STREAK_WARN);
-  const cautionBox = cautions.length ? `<div class="alert ${cautions.some(x => x.s.level === 'over' || x.s.maxStreak >= 7) ? 'bad' : 'warn'}"><b>注意が必要な人</b><br>${cautions.map(x => `${esc(x.staff.name)} ${cautionChips(x.s)}`).join('<br>')}</div>` : '';
+  const cautions = per.filter(x => x.s.level || x.s.maxStreak >= CONFIG.STREAK_WARN || x.s.noRestWeeks.length);
+  const cautionBox = cautions.length ? `<div class="alert ${cautions.some(x => x.s.level === 'over' || x.s.maxStreak >= 7 || x.s.noRestWeeks.length) ? 'bad' : 'warn'}"><b>注意が必要な人</b><br>${cautions.map(x => `${esc(x.staff.name)} ${cautionChips(x.s)}`).join('<br>')}</div>` : '';
   return `${head}
   ${cautionBox}
   <div class="tbl-wrap"><table>
@@ -1041,6 +1056,7 @@ function viewLeaveAdmin(D) {
 }
 const cautionChips = s => [
   s.level === 'over' ? '<span class="chip bad">総枠超過</span>' : s.level === 'near' ? '<span class="chip warn">総枠' + Math.round(CONFIG.WARN_RATIO * 100) + '%超</span>' : '',
+  s.noRestWeeks && s.noRestWeeks.length ? `<span class="chip bad">休みなし週${s.noRestWeeks.length}</span>` : '',
   s.maxStreak >= 7 ? `<span class="chip bad">${s.maxStreak}連勤</span>` : s.maxStreak >= CONFIG.STREAK_WARN ? `<span class="chip warn">${s.maxStreak}連勤</span>` : ''].join('');
 function staffSummaries(D, keys) {
   return D.staff.filter(st => st.active || D.punches.some(p => p.staffId === st.id)).map(st => {
