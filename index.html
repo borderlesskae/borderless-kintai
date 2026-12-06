@@ -325,11 +325,17 @@ function applyDays(days, keys) {
     Object.assign(d, { ot: 0, regular: d.work, holiday: isOff(k) ? d.work : 0 });
   }
 }
-function summarize(days, keys, monthly = false) {
+// 承認済みの有給を「日付→勤務扱いの分」にする（全日=8時間、半休=4時間。社労士確認：有給の日は標準の1日の労働時間を勤務したものとして扱う）
+const leaveMinutes = leaves => { const m = {};
+  (leaves || []).forEach(l => { if (l.status === '承認' && l.date) m[l.date] = (m[l.date] || 0) + Math.round(l.days * CONFIG.DAILY_LIMIT); });
+  return m; };
+const myLeaveMin = () => leaveMinutes(S.leave ? S.leave.leaves : []);
+function summarize(days, keys, monthly = false, leaveMin = {}) {
   let run = monthly && keys.length ? streakStrict(days, addDays(keys[0], -1)) : 0; // 前月からの連続も数える
-  const s = { maxStreak: 0, work: 0, regular: 0, ot: 0, night: 0, holiday: 0, workDays: 0, planDays: 0, missing: 0, outside: 0, noloc: 0, brk: 0 };
+  const s = { maxStreak: 0, credit: 0, work: 0, regular: 0, ot: 0, night: 0, holiday: 0, workDays: 0, planDays: 0, missing: 0, outside: 0, noloc: 0, brk: 0 };
   for (const k of keys) {
     if (!isOff(k)) s.planDays++;
+    if (!isOff(k) && leaveMin[k]) s.credit += Math.min(leaveMin[k], CONFIG.DAILY_LIMIT); // 所定労働日の有給のみ勤務扱い
     const d = days[k]; if (!d) { run = 0; continue; }
     s.work += d.work; s.regular += d.regular || 0; s.ot += d.ot || 0; s.night += d.night; s.holiday += d.holiday || 0; s.brk += d.brk;
     if (d.work > 0) { s.workDays++; run++; s.maxStreak = Math.max(s.maxStreak, run); } else run = 0;
@@ -337,14 +343,17 @@ function summarize(days, keys, monthly = false) {
     if (d.flags.has('区域外')) s.outside++;
     if (d.flags.has('位置情報なし')) s.noloc++;
   }
+  s.total = s.work + s.credit; // 実働＋有給（勤務扱い）
   if (monthly) { // 月末の清算：所定の総枠超過＝時間外（法定の総枠超過分は1.25倍以上）
     s.target = monthPlan(keys); s.cap = monthLegalCap(keys);
     const base = Math.min(s.target, s.cap);
-    s.regular = Math.min(s.work, base);
-    s.ot = Math.max(0, s.work - base);
-    s.ot125 = Math.max(0, s.work - s.cap);
+    s.regular = Math.min(s.total, base);
+    s.ot = Math.max(0, s.total - base);
+    s.ot125 = Math.max(0, s.total - s.cap);
+    s.short = Math.max(0, s.target - s.total); // 不足時間（月末の清算で確定）
+    s.closed = keys[keys.length - 1] < today();
     s.ot10 = s.ot - s.ot125;
-    s.base = base; s.level = base > 0 && s.work > base ? 'over' : base > 0 && s.work >= base * CONFIG.WARN_RATIO ? 'near' : '';
+    s.base = base; s.level = base > 0 && s.total > base ? 'over' : base > 0 && s.total >= base * CONFIG.WARN_RATIO ? 'near' : '';
     s.capShort = s.target > s.cap; // 所定の総枠が法定の総枠を超えている月（設定の見直しが必要）
   }
   return s;
@@ -671,6 +680,7 @@ async function loadMine() {
   try {
     const r = await api('punches', { from: startTs(addDays(from, -1)), to: startTs(addDays(to, 1)) });
     S.mine = { from, to, punches: r.punches };
+    if (!S.leave) { try { const lr = await api('leaves'); S.leave = { leaves: lr.leaves, hire: lr.hire || '' }; } catch (e) {} } // 有給を勤務扱いにするため
   } catch (e) { toast(e.message); S.mine = S.mine || { from, to, punches: [] }; }
   render();
 }
@@ -752,7 +762,7 @@ function viewPunch() {
   const hol = HOLIDAYS[t];
   const td = days && days[t];
   const wk = days ? summarize(days, range(weekStartOf(t), addDays(weekStartOf(t), 6))) : null;
-  const mo = days ? summarize(days, monthKeys(t.slice(0, 7)), true) : null;
+  const mo = days ? summarize(days, monthKeys(t.slice(0, 7)), true, myLeaveMin()) : null;
   const streak = days ? streakUntil(days, t) : 0;
   const streakBanner = streak >= 7 ? `<div class="alert bad">${streak}日連続で勤務しています。週に1日は休みが必要です。休みを調整してください。</div>`
     : streak >= CONFIG.STREAK_WARN ? `<div class="alert warn">${streak}日連続で勤務しています。次の日も出勤すると7日連続になります。</div>` : '';
@@ -775,7 +785,7 @@ function viewPunch() {
   ${streakBanner}
   ${wk ? `<div class="meters">
     ${meter('今週', wk.work, CONFIG.WEEKLY_LIMIT, 0, { ref: true })}
-    ${meter(`${+t.slice(5, 7)}月`, mo.work, mo.target, mo.ot, monthOpt(mo))}
+    ${meter(`${+t.slice(5, 7)}月`, mo.total, mo.target, mo.ot, monthOpt(mo))}
   </div>` : '<div class="skel">勤務時間を読み込んでいます…</div>'}
   ${days ? `<section class="panel"><div class="row"><h2 class="grow">今週の記録</h2>
     <button class="btn sm" data-go="hours">詳しく見る</button></div>${weekBars(days, weekStartOf(t))}</section>` : ''}`;
@@ -786,12 +796,13 @@ function meter(title, work, target, ot, opt = {}) {
   const rest = target - work;
   const lv = opt.level || '';
   const alert = lv === 'over' ? `<div class="alert bad">所定の総枠を超えています。これ以上は超えないよう、勤務を調整してください。</div>`
+    : lv === 'near' && opt.base - work <= 0 ? `<div class="alert warn">総枠に達しました。これ以上働くと時間外になります。超えないよう調整してください。</div>`
     : lv === 'near' ? `<div class="alert warn">総枠の${Math.round(CONFIG.WARN_RATIO * 100)}%に近づいています（あと ${fm(Math.max(0, opt.base - work))}）。超えないよう、勤務日・時間を調整してください。</div>` : '';
   return `<div class="meter ${lv}">
     <div class="label">${esc(title)}の実働</div>
     <div class="big">${fm(work)} <small>/ ${fm(target)}</small></div>
     <div class="track" role="img" aria-label="${esc(title)} ${fm(work)} / ${fm(target)}"><i style="width:${pct - otPct}%"></i><i class="ot" style="width:${otPct}%"></i></div>
-    <div class="small muted">${rest > 0 ? `あと <span class="num">${fm(rest)}</span>` : opt.ref ? `参考：週40時間を <span class="num">${fm(-rest)}</span> 超過（時間外は月末の合計で判定します）` : `<span style="color:var(--warn)">所定の総枠を <span class="num">${fm(-rest)}</span> 超過</span>`}${ot ? `・時間外 <span class="num">${fm(ot)}</span>${opt.ot125 ? `（うち1.25倍 ${fm(opt.ot125)}）` : ''}` : ''}</div>
+    <div class="small muted">${rest > 0 ? `あと <span class="num">${fm(rest)}</span>` : opt.ref ? `参考：週40時間を <span class="num">${fm(-rest)}</span> 超過（時間外は月末の合計で判定します）` : rest === 0 ? '所定の総枠に達しました' : `<span style="color:var(--warn)">所定の総枠を <span class="num">${fm(-rest)}</span> 超過</span>`}${ot ? `・時間外 <span class="num">${fm(ot)}</span>${opt.ot125 ? `（うち1.25倍 ${fm(opt.ot125)}）` : ''}` : ''}</div>
     ${alert}
   </div>`;
 }
@@ -822,7 +833,7 @@ function weekBars(days, ws) {
 }
 
 // ---------- 月カレンダー ----------
-function monthCal(days, m) {
+function monthCal(days, m, leaveMin = {}) {
   const keys = monthKeys(m); const lead = (dowOf(keys[0]) - CONFIG.WEEK_START + 7) % 7;
   const heads = Array.from({ length: 7 }, (_, i) => (i + CONFIG.WEEK_START) % 7);
   let cells = heads.map(i => `<div class="h ${i === 0 ? 'sun' : i === 6 ? 'sat' : ''}">${DOW[i]}</div>`).join('');
@@ -830,7 +841,7 @@ function monthCal(days, m) {
   for (const k of keys) {
     const d = days[k];
     cells += `<div class="cell ${isOff(k) ? 'off' : ''} ${k === today() ? 'today' : ''} ${d && d.live ? 'live' : ''}">
-      <span class="n">${+k.slice(8)}</span>${HOLIDAYS[k] ? `<span class="hol">${esc(HOLIDAYS[k])}</span>` : ''}
+      <span class="n">${+k.slice(8)}</span>${HOLIDAYS[k] ? `<span class="hol">${esc(HOLIDAYS[k])}</span>` : ''}${leaveMin[k] && !isOff(k) ? `<span class="hol">${leaveMin[k] >= CONFIG.DAILY_LIMIT ? '有給' : '半休'}</span>` : ''}
       ${d && d.flags.size ? '<span class="flag" title="要確認"></span>' : ''}
       ${d && d.work ? `<span class="h1 ${d.ot ? 'ot' : ''}">${fm(d.work)}</span>` : ''}</div>`;
   }
@@ -839,9 +850,12 @@ function monthCal(days, m) {
 
 function statsGrid(s, target) {
   const flagCls = n => n ? 'bad' : '';
+  const tot = s.total != null ? s.total : s.work;
   return `<div class="stats">
-    <div class="stat"><span class="label">実働合計</span><span class="v">${fm(s.work)}</span></div>
-    ${target ? `<div class="stat"><span class="label">目安との差</span><span class="v ${s.work > target ? 'warn' : ''}">${s.work > target ? '+' : '−'}${fm(Math.abs(target - s.work))}</span></div>` : ''}
+    <div class="stat"><span class="label">実働合計（打刻）</span><span class="v">${fm(s.work)}</span></div>
+    ${s.credit ? `<div class="stat"><span class="label">有給（勤務扱い）</span><span class="v">${fm(s.credit)}</span></div>` : ''}
+    ${target ? `<div class="stat"><span class="label">目安との差</span><span class="v ${tot > target ? 'warn' : ''}">${tot === target ? '' : tot > target ? '+' : '−'}${fm(Math.abs(target - tot))}</span></div>` : ''}
+    ${s.cap ? `<div class="stat"><span class="label">不足時間（月末の清算）</span><span class="v ${s.closed && s.short ? 'warn' : ''}">${s.closed ? fm(s.short) : '<small class="small muted">月末に確定</small>'}</span></div>` : ''}
     <div class="stat"><span class="label">出勤日数</span><span class="v">${s.workDays}<small class="small muted"> / ${s.planDays}日</small></span></div>
     <div class="stat"><span class="label">所定内</span><span class="v">${fm(s.regular)}</span></div>
     <div class="stat"><span class="label">時間外${s.cap ? '（月末の清算）' : '（月で判定）'}</span><span class="v ${s.ot ? 'warn' : ''}">${s.cap ? fm(s.ot) : '—'}${s.ot125 ? `<small class="small muted"> うち1.25倍 ${fm(s.ot125)}</small>` : ''}</span></div>
@@ -902,8 +916,8 @@ function viewHours() {
         <section class="panel"><h2>集計</h2>${statsGrid(s)}</section>
         <section class="panel"><h2>日別明細</h2>${dayList(days, keys, { detail: true })}</section>`;
     } else {
-      const keys = monthKeys(S.month); const s = summarize(days, keys, true);
-      body = `<section class="panel">${meter(`${+S.month.slice(5)}月`, s.work, s.target, s.ot, monthOpt(s))}${monthCal(days, S.month)}
+      const keys = monthKeys(S.month); const s = summarize(days, keys, true, myLeaveMin());
+      body = `<section class="panel">${meter(`${+S.month.slice(5)}月`, s.total, s.target, s.ot, monthOpt(s))}${monthCal(days, S.month, myLeaveMin())}
           <div class="small muted">所定の総枠は ${s.planDays}日×8時間＝${fm(s.target)}、法定の総枠は ${fm(s.cap)}。${s.capShort ? '<b>この月は所定の総枠が法定の総枠を超えています（超えた分は1.25倍）。</b>' : ''}赤い点は打刻漏れ・区域外など要確認の日。</div></section>
         <section class="panel"><h2>集計</h2>${statsGrid(s, s.target)}</section>
         <section class="panel"><h2>日別明細</h2>${dayList(days, keys, { detail: true })}</section>`;
@@ -977,8 +991,8 @@ function viewAdmin() {
     <thead><tr><th>氏名</th><th>出勤日数</th><th>実働</th><th>目安差</th><th>時間外</th><th>休日</th><th>深夜</th><th>注意</th><th>要確認</th></tr></thead>
     <tbody>${per.map(x => `<tr data-sel="${esc(x.staff.id)}" aria-selected="${S.adm.sel === x.staff.id}">
       <td>${esc(x.staff.name)}<div class="small muted">${esc(x.staff.id)}・${esc(x.staff.store || '')}${x.staff.active ? '' : '・無効'}</div></td>
-      <td class="num">${x.s.workDays}</td><td class="num">${fm(x.s.work)}</td>
-      <td class="num">${x.s.work >= x.s.target ? '+' : '−'}${fm(Math.abs(x.s.target - x.s.work))}</td>
+      <td class="num">${x.s.workDays}</td><td class="num">${fm(x.s.work)}${x.s.credit ? `<div class="small muted">＋有給 ${fm(x.s.credit)}</div>` : ''}</td>
+      <td class="num">${x.s.total === x.s.target ? '' : x.s.total > x.s.target ? '+' : '−'}${fm(Math.abs(x.s.target - x.s.total))}</td>
       <td class="num">${x.s.ot ? `<span class="chip warn">${fm(x.s.ot)}</span>` : '0:00'}</td>
       <td class="num">${fm(x.s.holiday)}</td><td class="num">${fm(x.s.night)}</td>
       <td>${cautionChips(x.s) || '<span class="muted">—</span>'}</td>
@@ -989,8 +1003,8 @@ function viewAdmin() {
     <span class="small muted">行をタップすると明細・写真・修正</span></div>
   ${sel ? `<section class="panel">
     <div class="row"><h2 class="grow">${esc(sel.staff.name)}（${m.slice(0, 4)}年${+m.slice(5)}月）</h2><button class="btn sm" data-close-sel>閉じる</button></div>
-    ${meter(`${+m.slice(5)}月`, sel.s.work, sel.s.target, sel.s.ot, monthOpt(sel.s))}
-    ${monthCal(sel.days, m)}${statsGrid(sel.s, sel.s.target)}
+    ${meter(`${+m.slice(5)}月`, sel.s.total, sel.s.target, sel.s.ot, monthOpt(sel.s))}
+    ${monthCal(sel.days, m, leaveMinutes((D.leaves || []).filter(l => l.staffId === sel.staff.id)))}${statsGrid(sel.s, sel.s.target)}
     ${canEdit(S.me) ? `<details><summary><b>打刻を手動で追加（修正）</b></summary>
       <form id="addPunchForm" class="row" style="margin-top:10px">
         <div class="field"><label class="label" for="apType">種別</label><select id="apType"><option value="in">出勤</option><option value="out">退勤</option></select></div>
@@ -1031,7 +1045,7 @@ const cautionChips = s => [
 function staffSummaries(D, keys) {
   return D.staff.filter(st => st.active || D.punches.some(p => p.staffId === st.id)).map(st => {
     const days = analyze(D.punches.filter(p => p.staffId === st.id), keys[0], keys[keys.length - 1]);
-    return { staff: st, days, s: summarize(days, keys, true) };
+    return { staff: st, days, s: summarize(days, keys, true, leaveMinutes((D.leaves || []).filter(l => l.staffId === st.id))) };
   });
 }
 function viewStaffAdmin(staff) {
@@ -1185,8 +1199,8 @@ function downloadCsv(kind) {
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
   let rows;
   if (kind === 'sum') {
-    rows = [['スタッフID', '氏名', '店舗', '出勤日数', '所定日数', '実働(h:mm)', '実働(時間)', '所定内(時間)', '所定の総枠(時間)', '法定の総枠(時間)', '時間外(時間)', 'うち1.25倍(時間)', '最長連続勤務(日)', '休日出勤(時間)', '深夜(時間)', '休憩控除(時間)', '打刻漏れ日数', '区域外・位置なし日数']];
-    per.forEach(x => rows.push([x.staff.id, x.staff.name, x.staff.store, x.s.workDays, x.s.planDays, fm(x.s.work), fh(x.s.work), fh(x.s.regular), fh(x.s.target), fh(x.s.cap), fh(x.s.ot), fh(x.s.ot125), x.s.maxStreak, fh(x.s.holiday), fh(x.s.night), fh(x.s.brk), x.s.missing, x.s.outside + x.s.noloc]));
+    rows = [['スタッフID', '氏名', '店舗', '出勤日数', '所定日数', '実働(h:mm)', '実働(時間)', '有給勤務扱い(時間)', '不足時間(時間)', '所定内(時間)', '所定の総枠(時間)', '法定の総枠(時間)', '時間外(時間)', 'うち1.25倍(時間)', '最長連続勤務(日)', '休日出勤(時間)', '深夜(時間)', '休憩控除(時間)', '打刻漏れ日数', '区域外・位置なし日数']];
+    per.forEach(x => rows.push([x.staff.id, x.staff.name, x.staff.store, x.s.workDays, x.s.planDays, fm(x.s.work), fh(x.s.work), fh(x.s.credit), x.s.closed ? fh(x.s.short) : '', fh(x.s.regular), fh(x.s.target), fh(x.s.cap), fh(x.s.ot), fh(x.s.ot125), x.s.maxStreak, fh(x.s.holiday), fh(x.s.night), fh(x.s.brk), x.s.missing, x.s.outside + x.s.noloc]));
   } else {
     rows = [['日付', '曜日', '休日', 'スタッフID', '氏名', '出勤', '退勤', '拘束(h:mm)', '休憩(h:mm)', '実働(h:mm)', '深夜(h:mm)', '要確認']];
     per.forEach(x => keys.forEach(k => { const d = x.days[k]; if (!d || !(d.pairs.length || d.flags.size)) return;
