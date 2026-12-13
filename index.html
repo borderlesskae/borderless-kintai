@@ -871,7 +871,6 @@ function statsGrid(s, target) {
     <div class="stat"><span class="label">出勤日数</span><span class="v">${s.workDays}<small class="small muted"> / ${s.planDays}日</small></span></div>
     <div class="stat"><span class="label">所定内</span><span class="v">${fm(s.regular)}</span></div>
     <div class="stat"><span class="label">時間外${s.cap ? '（月末の清算）' : '（月で判定）'}</span><span class="v ${s.ot ? 'warn' : ''}">${s.cap ? fm(s.ot) : '—'}${s.ot125 ? `<small class="small muted"> うち1.25倍 ${fm(s.ot125)}</small>` : ''}</span></div>
-    <div class="stat"><span class="label">休日出勤（参考）</span><span class="v">${fm(s.holiday)}</span></div>
     <div class="stat"><span class="label">深夜（22–5時）</span><span class="v">${fm(s.night)}</span></div>
     <div class="stat"><span class="label">休憩控除</span><span class="v">${fm(s.brk)}</span></div>
     ${s.cap ? `<div class="stat"><span class="label">最長の連続勤務</span><span class="v ${s.maxStreak >= 7 ? 'bad' : s.maxStreak >= CONFIG.STREAK_WARN ? 'warn' : ''}">${s.maxStreak}<small class="small muted">日</small></span></div>` : ''}
@@ -891,7 +890,6 @@ function dayList(days, keys, opts = {}) {
     const chips = [];
     if (d.ot) chips.push(`<span class="chip warn">時間外 ${fm(d.ot)}</span>`);
     if (d.night) chips.push(`<span class="chip acc">深夜 ${fm(d.night)}</span>`);
-    if (d.holiday) chips.push(`<span class="chip off">休日出勤</span>`);
     d.flags.forEach(f => chips.push(`<span class="chip ${f === '手動修正' ? '' : 'bad'}">${esc(f)}</span>`));
     return `<div class="day ${isOff(k) ? 'off' : ''}">
       <div class="d">${md(k)} ${DOW[dowOf(k)]}${HOLIDAYS[k] ? `<small>${esc(HOLIDAYS[k])}</small>` : ''}</div>
@@ -1003,13 +1001,13 @@ function viewAdmin() {
   return `${head}
   ${cautionBox}
   <div class="tbl-wrap"><table>
-    <thead><tr><th>氏名</th><th>出勤日数</th><th>実働</th><th>目安差</th><th>時間外</th><th>休日</th><th>深夜</th><th>注意</th><th>要確認</th></tr></thead>
+    <thead><tr><th>氏名</th><th>出勤日数</th><th>実働</th><th>目安差</th><th>時間外</th><th>深夜</th><th>注意</th><th>要確認</th></tr></thead>
     <tbody>${per.map(x => `<tr data-sel="${esc(x.staff.id)}" aria-selected="${S.adm.sel === x.staff.id}">
       <td>${esc(x.staff.name)}<div class="small muted">${esc(x.staff.id)}・${esc(x.staff.store || '')}${x.staff.active ? '' : '・無効'}</div></td>
       <td class="num">${x.s.workDays}</td><td class="num">${fm(x.s.work)}${x.s.credit ? `<div class="small muted">＋有給 ${fm(x.s.credit)}</div>` : ''}</td>
       <td class="num">${x.s.total === x.s.target ? '' : x.s.total > x.s.target ? '+' : '−'}${fm(Math.abs(x.s.target - x.s.total))}</td>
       <td class="num">${x.s.ot ? `<span class="chip warn">${fm(x.s.ot)}</span>` : '0:00'}</td>
-      <td class="num">${fm(x.s.holiday)}</td><td class="num">${fm(x.s.night)}</td>
+      <td class="num">${fm(x.s.night)}</td>
       <td>${cautionChips(x.s) || '<span class="muted">—</span>'}</td>
       <td>${x.s.missing + x.s.outside + x.s.noloc ? `<span class="chip bad">${x.s.missing + x.s.outside + x.s.noloc}日</span>` : '<span class="chip ok">なし</span>'}</td>
     </tr>`).join('')}</tbody></table></div>
