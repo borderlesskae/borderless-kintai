@@ -224,6 +224,7 @@ const CONFIG = {
   WARN_RATIO: 0.9,            // 月の総枠のここまで来たら警告（超えないよう調整するため）
   STREAK_WARN: 6,             // 連続勤務の注意（7日連続で法定の休日が取れなくなる）
   PUNCH_RADIUS: 50,           // 打刻できる範囲（店舗の座標からの距離 m。全店共通。GPS誤差の救済なし）。Code.gs の PUNCH_RADIUS と同じ値にする
+  NO_IN_FROM: [22, 5],        // 出勤を打刻できない時間帯 22:00〜翌5:00（睡眠・健康と翌日の休息を守るため。2026-12-19決定。退勤は常に打てる）。Code.gs の NO_IN_FROM と同じ値にする
   MAX_SHIFT_H: 20,            // これより長い出勤〜退勤は打刻漏れ扱い
 };
 // 祝日（内閣府の公表に基づく。毎年末に翌年分を追加すること）
@@ -362,6 +363,11 @@ function summarize(days, keys, monthly = false, leaveMin = {}) {
     s.capShort = s.planTarget > s.cap; // 所定の総枠が法定の総枠を超えている月（設定の見直しが必要）
   }
   return s;
+}
+// 22:00〜翌5:00（日本時間）は出勤を打刻できない（退勤は打てる）。Code.gs の lateBlock_ と同じ判定
+function lateBlockMsg(now) {
+  const h = new Date(now + 9 * 36e5).getUTCHours(), [a, b] = CONFIG.NO_IN_FROM;
+  return (h >= a || h < b) ? `${a}時から翌${b}時までは出勤を打刻できません（睡眠と健康、翌日の休息を守るため）。働いた分を残す必要があるときは、管理者（kae）に連絡してください。` : '';
 }
 // 出勤の打刻を止める判定：今月の実働＋有給（勤務扱い）が総枠（所定と法定の小さいほう）に達していたら、メッセージを返す（Code.gs の monthBlock_ と同じ計算）
 function monthBlockMsg(punches, leaves, now) {
@@ -525,6 +531,7 @@ const Mock = (() => {
       case 'punch': {
         const last = [...db.punches].reverse().find(p => p.staffId === me.id && p.status !== '無効');
         const type = q.type === 'out' ? 'out' : 'in';
+        if (type === 'in') { const lb = lateBlockMsg(Date.now()); if (lb) throw new Error(lb); }
         if (type === 'in') { const blk = monthBlockMsg(db.punches.filter(p => p.staffId === me.id), db.leaves.filter(l => l.staffId === me.id), Date.now()); if (blk) throw new Error(blk); }
         if (last && last.type === type && Date.now() - last.ts < 2 * 6e4) throw new Error('直前に同じ打刻があります（2分以内の重複）');
         const n = q.lat != null ? nearest(q.lat, q.lng, q.acc, db.stores) : null;
@@ -790,8 +797,10 @@ function viewPunch() {
     if (pastRest === 0 && left === 0 && todayWorked) restBanner = '<div class="alert bad">今週（日〜土）は1日も休みがありませんでした。週に1日は休みが必要です。来週は必ず休みを入れてください。</div>';
     else if (pastRest === 0 && left <= 1) restBanner = `<div class="alert warn">今週（日〜土）はまだ休みがありません。週に1日は休みが必要です。残り${left + (todayWorked ? 0 : 1)}日のうちに休みを取ってください。</div>`; }
   // 月の合計が総枠に達したら、新しい出勤は打刻できない（残業代なしの固定給のため。退勤は常に打てる。サーバー側でも同じ判定）
-  const inBlocked = !st.working && !!mo && mo.target > 0 && mo.total >= mo.target;
-  if (inBlocked) restBanner += `<div class="alert bad">今月の総枠（${fm(mo.target)}）に達したため、これ以上は出勤を打刻できません。働いた分を残す必要があるときは、管理者（kae）に連絡してください。</div>`;
+  const inLate = !st.working && !!lateBlockMsg(Date.now());
+  const inBlocked = inLate || (!st.working && !!mo && mo.target > 0 && mo.total >= mo.target);
+  if (inLate) restBanner += `<div class="alert bad">${lateBlockMsg(Date.now())}</div>`;
+  if (!inLate && inBlocked) restBanner += `<div class="alert bad">今月の総枠（${fm(mo.target)}）に達したため、これ以上は出勤を打刻できません。働いた分を残す必要があるときは、管理者（kae）に連絡してください。</div>`;
   const stateText = st.working ? `勤務中（${hm(st.since)} 出勤）` : st.doneToday ? `退勤済み（${hm(st.last)}）` : '未出勤';
   return `
   <section class="panel">
@@ -804,7 +813,7 @@ function viewPunch() {
       ${td && td.work ? `<span class="muted small">今日の実働 <span class="num">${fm(td.work)}</span>（休憩 ${fm(td.brk)}）</span>` : ''}
     </div>
     <div class="punch-btns">
-      <button class="pbtn ${st.working ? '' : 'main'}" data-punch="in"${inBlocked ? ' disabled' : ''}><b>出勤</b><span>${inBlocked ? '総枠に達したため打刻できません' : '写真と位置で記録'}</span></button>
+      <button class="pbtn ${st.working ? '' : 'main'}" data-punch="in"${inBlocked ? ' disabled' : ''}><b>出勤</b><span>${inLate ? '22時〜翌5時は打刻できません' : inBlocked ? '総枠に達したため打刻できません' : '写真と位置で記録'}</span></button>
       <button class="pbtn ${st.working ? 'main' : ''}" data-punch="out"><b>退勤</b><span>写真と位置で記録</span></button>
     </div>
   </section>
