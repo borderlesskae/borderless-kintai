@@ -223,6 +223,7 @@ const CONFIG = {
   NIGHT: [22, 5],             // 深夜時間帯 22:00〜翌5:00
   WARN_RATIO: 0.9,            // 月の総枠のここまで来たら警告（超えないよう調整するため）
   STREAK_WARN: 6,             // 連続勤務の注意（7日連続で法定の休日が取れなくなる）
+  PUNCH_RADIUS: 50,           // 打刻できる範囲（店舗の座標からの距離 m。全店共通。GPS誤差の救済なし）。Code.gs の PUNCH_RADIUS と同じ値にする
   MAX_SHIFT_H: 20,            // これより長い出勤〜退勤は打刻漏れ扱い
 };
 // 祝日（内閣府の公表に基づく。毎年末に翌年分を追加すること）
@@ -439,7 +440,7 @@ function nearest(lat, lng, acc, stores) {
   let best = null;
   for (const s of stores) { if (s.lat == null) continue; const d = distM(lat, lng, s.lat, s.lng); if (!best || d < best.d) best = { s, d }; }
   if (!best) return null;
-  return { store: best.s.name, dist: Math.round(best.d), inside: best.d - Math.min(acc || 0, 100) <= best.s.radius, radius: best.s.radius };
+  return { store: best.s.name, dist: Math.round(best.d), inside: best.d <= CONFIG.PUNCH_RADIUS, radius: CONFIG.PUNCH_RADIUS };
 }
 
 // ================= API（本番 or デモ） =================
@@ -527,6 +528,7 @@ const Mock = (() => {
         if (type === 'in') { const blk = monthBlockMsg(db.punches.filter(p => p.staffId === me.id), db.leaves.filter(l => l.staffId === me.id), Date.now()); if (blk) throw new Error(blk); }
         if (last && last.type === type && Date.now() - last.ts < 2 * 6e4) throw new Error('直前に同じ打刻があります（2分以内の重複）');
         const n = q.lat != null ? nearest(q.lat, q.lng, q.acc, db.stores) : null;
+        if (!n || !n.inside) throw new Error(!n ? '位置情報がないため打刻できません' : `店舗から${CONFIG.PUNCH_RADIUS}m以内でないと打刻できません（最寄りの${n.store}から約${n.dist}m）`);
         const pid = 'ph' + Date.now();
         db.photos[pid] = q.photo;
         const p = { id: 'p' + Date.now(), ts: Date.now(), staffId: me.id, name: me.name, type, lat: q.lat, lng: q.lng, acc: q.acc,
@@ -1116,11 +1118,11 @@ function openPunch(type) {
 function renderPunchSheet() {
   const L = P.loc, n = L && nearest(L.lat, L.lng, L.acc, S.stores);
   let loc;
-  if (P.locErr) loc = `<div class="loc bad"><div><b>位置情報を取得できません</b>${esc(P.locErr)}<div class="small">このまま打刻すると「位置情報なし」として管理者に記録されます。</div>
+  if (P.locErr) loc = `<div class="loc bad"><div><b>位置情報を取得できません</b>${esc(P.locErr)}<div class="small">位置情報が取得できないと打刻できません。位置情報の許可を確認して、もう一度取得してください。</div>
       <button class="btn sm" data-reloc style="margin-top:6px">もう一度取得</button></div></div>`;
   else if (!L) loc = `<div class="loc"><div><b>現在地を確認しています…</b><span class="small muted">屋内では数秒かかることがあります</span></div></div>`;
   else if (n && n.inside) loc = `<div class="loc ok"><div><b>${esc(n.store)} の区域内です</b><span class="small">店舗から約${n.dist}m・GPS誤差 ±${Math.round(L.acc)}m</span></div></div>`;
-  else loc = `<div class="loc warn"><div><b>店舗の区域外です</b><span class="small">${n ? `最寄りの ${esc(n.store)} から約${n.dist}m` : ''}・GPS誤差 ±${Math.round(L.acc)}m。このまま打刻すると「区域外」として記録されます。</span>
+  else loc = `<div class="loc warn"><div><b>店舗の区域外です</b><span class="small">${n ? `最寄りの ${esc(n.store)} から約${n.dist}m` : ''}・GPS誤差 ±${Math.round(L.acc)}m。店舗から${CONFIG.PUNCH_RADIUS}m以内でないと打刻できません。店の中で「もう一度取得」を押してください。</span>
       <button class="btn sm" data-reloc style="margin-top:6px">もう一度取得</button></div></div>`;
   const label = P.type === 'in' ? '出勤' : '退勤';
   sheetBody.innerHTML = `
@@ -1131,7 +1133,7 @@ function renderPunchSheet() {
     <div class="err" id="perr"></div>
     ${P.photo
       ? `<div class="punch-btns"><button class="pbtn" data-retake><b style="font-size:16px">撮り直す</b></button>
-         <button class="pbtn main" data-send ${P.busy || (!L && !P.locErr) ? 'disabled' : ''}><b style="font-size:16px">${label}を記録</b><span>${!L && !P.locErr ? '位置の確認待ち' : new Date(Date.now() + JST).toISOString().slice(11, 16) + ' で記録'}</span></button></div>`
+         <button class="pbtn main" data-send ${P.busy || !(n && n.inside) ? 'disabled' : ''}><b style="font-size:16px">${label}を記録</b><span>${!L && !P.locErr ? '位置の確認待ち' : !(n && n.inside) ? '店舗の範囲内で打刻できます' : new Date(Date.now() + JST).toISOString().slice(11, 16) + ' で記録'}</span></button></div>`
       : `<button class="pbtn main" data-shoot><b style="font-size:16px">撮影する</b><span>店内が写るように</span></button>
          <label class="small muted" style="text-align:center">カメラが動かないときは <input type="file" accept="image/*" capture="user" id="fileCap" style="max-width:190px"></label>`}
   `;
