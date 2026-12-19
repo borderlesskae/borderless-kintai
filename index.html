@@ -657,7 +657,7 @@ function logout(silent) {
 function renderLogin(msg = '') {
   app.innerHTML = `
   <div class="login">
-    <div class="mark">Borderless 勤怠<span>BONDZSALON 4店舗 打刻</span></div>
+    <div class="mark">Borderless 勤怠<span>Borderless Salon 4店舗 打刻</span></div>
     ${!CONFIG.API_URL ? `<div class="demo">デモモードです。データはこの端末の中だけに保存されます。<br>
       サンプル: スタッフ <b>S001</b> / PIN <b>1234</b>　管理者(修正・承認権限あり) <b>kae</b> / PIN <b>0000</b></div>` : ''}
     <form id="loginForm" class="panel" autocomplete="on">
